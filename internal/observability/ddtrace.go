@@ -51,11 +51,13 @@ func DDTraceAgentAddr() string {
 
 // ConfigureDDTrace initializes dd-trace-go when DD_AGENT_HOST is configured.
 func ConfigureDDTrace(defaultService string) (func(), bool) {
+	svc := DDTraceServiceName(defaultService)
 	if !DDTraceEnabled() {
+		recordConfiguredTracingState(false, svc)
 		return func() {}, false
 	}
 	opts := []tracer.StartOption{
-		tracer.WithService(DDTraceServiceName(defaultService)),
+		tracer.WithService(svc),
 		tracer.WithEnv(firstNonEmpty(
 			os.Getenv("DD_ENV"),
 			os.Getenv("OTEL_ENVIRONMENT"),
@@ -71,17 +73,30 @@ func ConfigureDDTrace(defaultService string) (func(), bool) {
 	}
 	if err := tracer.Start(opts...); err != nil {
 		log.Printf("[ddtrace] failed to start tracer: %v", err)
+		recordConfiguredTracingState(false, svc)
 		return func() {}, false
 	}
-	return tracer.Stop, true
+	recordConfiguredTracingState(true, svc)
+	return func() {
+		tracer.Stop()
+		ddTracerStarted.Store(false)
+		recordConfiguredTracingState(false, svc)
+	}, true
 }
 
-// WrapHTTPHandler wraps handler with dd-trace-go HTTP tracing when enabled.
+// WrapHTTPHandler wraps handler with dd-trace-go HTTP tracing gated by live toggle (Option C).
 func WrapHTTPHandler(handler http.Handler, defaultService, operation string, enabled bool) http.Handler {
-	if !enabled {
-		return handler
+	if enabled && !IsTracingEnabled() {
+		recordConfiguredTracingState(true, DDTraceServiceName(defaultService))
 	}
-	return httptrace.WrapHandler(handler, DDTraceServiceName(defaultService), operation)
+	wrapped := httptrace.WrapHandler(handler, DDTraceServiceName(defaultService), operation)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !IsTracingEnabled() {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		wrapped.ServeHTTP(w, r)
+	})
 }
 
 var registerDDPGXOnce sync.Once
