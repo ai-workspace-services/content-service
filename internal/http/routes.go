@@ -19,6 +19,7 @@ import (
 	"docs.svc.plus/internal/content"
 	"docs.svc.plus/internal/dbprobe"
 	gitsync "docs.svc.plus/internal/git"
+	"docs.svc.plus/internal/observability"
 )
 
 type App struct {
@@ -105,6 +106,7 @@ func (a *App) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", a.handleHealth)
 	mux.HandleFunc("/readyz", a.handleReady)
+	mux.Handle("/internal/debug/tracing", observability.DebugTracingHandler("web-saas-content", a.cfg.InternalServiceToken))
 	mux.HandleFunc("/docs", a.handlePublicDocs)
 	mux.HandleFunc("/docs/", a.handlePublicDocs)
 

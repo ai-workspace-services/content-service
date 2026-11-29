@@ -4,10 +4,12 @@ package observability
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -48,7 +50,28 @@ func WrapHTTPHandler(handler http.Handler, _ string, _ string, _ bool) http.Hand
 	return handler
 }
 
-// OpenPostgres opens a plain pgx connection when compiled with -tags no_apm.
+// OpenPostgres opens a plain pgx connection pool when compiled with -tags no_apm.
 func OpenPostgres(dsn string) (*sql.DB, error) {
 	return sql.Open("pgx", dsn)
+}
+
+// IsTracingEnabled always returns false when compiled with -tags no_apm.
+func IsTracingEnabled() bool {
+	return false
+}
+
+// DebugTracingHandler reports compiled-out status when built with -tags no_apm.
+func DebugTracingHandler(defaultService, _ string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"service":        DDTraceServiceName(defaultService),
+			"provider":       "none",
+			"enabled":        false,
+			"defaultEnabled": false,
+			"compiledOut":    true,
+			"timestamp":      time.Now().UTC().Format(time.RFC3339),
+		})
+	})
 }
