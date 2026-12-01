@@ -1,0 +1,161 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"docs.svc.plus/internal/content"
+	httpapi "docs.svc.plus/internal/http"
+)
+
+type exportManifest struct {
+	ContentHash string `json:"contentHash"`
+	GeneratedAt string `json:"generatedAt"`
+	DocCount    int    `json:"docCount"`
+	BlogCount   int    `json:"blogCount"`
+	BaseURL     string `json:"baseUrl"`
+}
+
+func main() {
+	repoPath := flag.String("repo", "", "path to local knowledge repository checkout")
+	outDir := flag.String("out", "", "output directory for Cloudflare Pages static bundle")
+	baseURL := flag.String("base-url", "https://xworktech.com", "canonical base URL for exported HTML")
+	flag.Parse()
+
+	if strings.TrimSpace(*repoPath) == "" || strings.TrimSpace(*outDir) == "" {
+		log.Fatalf("both -repo and -out flags are required")
+	}
+
+	manifest, err := exportStaticSite(*repoPath, *outDir, *baseURL)
+	if err != nil {
+		log.Fatalf("static export failed: %v", err)
+	}
+	log.Printf("exported %d docs and %d blogs to %s (hash=%s)", manifest.DocCount, manifest.BlogCount, *outDir, manifest.ContentHash)
+}
+
+func exportStaticSite(repoPath, outDir, baseURL string) (exportManifest, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://xworktech.com"
+	}
+
+	snapshot, err := content.NewIndexer(repoPath).Build()
+	if err != nil {
+		return exportManifest{}, fmt.Errorf("build snapshot: %w", err)
+	}
+
+	docsHomeHTML, err := httpapi.RenderPublicDocsHome(snapshot, baseURL, "default")
+	if err != nil {
+		return exportManifest{}, fmt.Errorf("render docs home: %w", err)
+	}
+	if err := writeArtifact(filepath.Join(outDir, "docs", "index.html"), docsHomeHTML); err != nil {
+		return exportManifest{}, err
+	}
+
+	exportedDocs := make(map[string]struct{})
+	for _, col := range snapshot.Collections {
+		if col.DefaultVersionSlug != "" {
+			if page, ok := snapshot.PagesByKey[col.Slug+"::"+col.DefaultVersionSlug]; ok {
+				html, renderErr := httpapi.RenderPublicDocPage(snapshot, page, baseURL, "default")
+				if renderErr != nil {
+					return exportManifest{}, fmt.Errorf("render collection %s default page: %w", col.Slug, renderErr)
+				}
+				if err := writeArtifact(filepath.Join(outDir, "docs", col.Slug, "index.html"), html); err != nil {
+					return exportManifest{}, err
+				}
+			}
+		}
+
+		for _, ver := range col.Versions {
+			key := col.Slug + "::" + ver.Slug
+			if _, seen := exportedDocs[key]; seen {
+				continue
+			}
+			page, ok := snapshot.PagesByKey[key]
+			if !ok {
+				continue
+			}
+			exportedDocs[key] = struct{}{}
+
+			html, renderErr := httpapi.RenderPublicDocPage(snapshot, page, baseURL, "default")
+			if renderErr != nil {
+				return exportManifest{}, fmt.Errorf("render doc %s/%s: %w", col.Slug, ver.Slug, renderErr)
+			}
+			target := filepath.Join(outDir, "docs", filepath.FromSlash(col.Slug), filepath.FromSlash(ver.Slug), "index.html")
+			if err := writeArtifact(target, html); err != nil {
+				return exportManifest{}, err
+			}
+		}
+	}
+
+	blogsHTML, err := httpapi.RenderPublicBlogList(snapshot, baseURL, "default")
+	if err != nil {
+		return exportManifest{}, fmt.Errorf("render blogs index: %w", err)
+	}
+	if err := writeArtifact(filepath.Join(outDir, "blogs", "index.html"), blogsHTML); err != nil {
+		return exportManifest{}, err
+	}
+
+	exportedBlogs := make(map[string]struct{})
+	for _, post := range snapshot.Blogs {
+		if post.Slug == "" {
+			continue
+		}
+		if _, seen := exportedBlogs[post.Slug]; seen {
+			continue
+		}
+		exportedBlogs[post.Slug] = struct{}{}
+
+		html, renderErr := httpapi.RenderPublicBlogPost(snapshot, post, baseURL)
+		if renderErr != nil {
+			return exportManifest{}, fmt.Errorf("render blog %s: %w", post.Slug, renderErr)
+		}
+		target := filepath.Join(outDir, "blogs", filepath.FromSlash(post.Slug), "index.html")
+		if err := writeArtifact(target, html); err != nil {
+			return exportManifest{}, err
+		}
+	}
+
+	redirects := "/ /docs 302\n/blog /blogs 301\n/blog/* /blogs/:splat 301\n"
+	if err := writeArtifact(filepath.Join(outDir, "_redirects"), []byte(redirects)); err != nil {
+		return exportManifest{}, err
+	}
+
+	headers := "/*\n  Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=86400\n  X-Content-Type-Options: nosniff\n  X-Served-By: content-service-cf-pages\n"
+	if err := writeArtifact(filepath.Join(outDir, "_headers"), []byte(headers)); err != nil {
+		return exportManifest{}, err
+	}
+
+	manifest := exportManifest{
+		ContentHash: snapshot.ContentHash,
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		DocCount:    len(exportedDocs),
+		BlogCount:   len(exportedBlogs),
+		BaseURL:     baseURL,
+	}
+	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return exportManifest{}, fmt.Errorf("marshal manifest: %w", err)
+	}
+	manifestBytes = append(manifestBytes, '\n')
+	if err := writeArtifact(filepath.Join(outDir, "manifest.json"), manifestBytes); err != nil {
+		return exportManifest{}, err
+	}
+	return manifest, nil
+}
+
+func writeArtifact(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("mkdir %s: %w", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/json"
 	"html/template"
 	"net/http"
 	"strings"
@@ -10,11 +11,14 @@ import (
 	"docs.svc.plus/internal/content"
 )
 
+const publicContentCacheControl = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400"
+
 type publicDocsTemplateData struct {
 	Title             string
 	Description       string
 	CanonicalURL      string
 	GeneratedAt       string
+	Eyebrow           string
 	Heading           string
 	Subheading        string
 	IntroHTML         template.HTML
@@ -25,6 +29,7 @@ type publicDocsTemplateData struct {
 	TOC               []content.TOCItem
 	CurrentCollection string
 	CurrentPath       string
+	JSONLD            template.JS
 }
 
 var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doctype html>
@@ -35,6 +40,7 @@ var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doct
     <title>{{ .Title }}</title>
     <meta name="description" content="{{ .Description }}">
     <link rel="canonical" href="{{ .CanonicalURL }}">
+    {{ if .JSONLD }}<script type="application/ld+json">{{ .JSONLD }}</script>{{ end }}
     <style>
       :root {
         color-scheme: light;
@@ -58,7 +64,35 @@ var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doct
       }
       a { color: var(--accent); text-decoration: none; }
       a:hover { text-decoration: underline; }
-      .shell { max-width: 1200px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+      .shell { max-width: 1200px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1.25rem;
+        padding: 0.85rem 1.25rem;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 1rem;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+      }
+      .brand {
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--text);
+      }
+      .topnav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        font-size: 0.92rem;
+      }
+      .topnav a.active {
+        font-weight: 700;
+        text-decoration: underline;
+      }
       .hero, .panel {
         background: var(--panel);
         border: 1px solid var(--border);
@@ -134,6 +168,7 @@ var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doct
         flex-wrap: wrap;
         gap: 0.6rem;
         font-size: 0.9rem;
+        margin-bottom: 1rem;
       }
       .breadcrumbs span::after {
         content: "›";
@@ -223,8 +258,17 @@ var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doct
   </head>
   <body>
     <div class="shell">
+      <header class="topbar">
+        <a class="brand" href="/">XWorkTech</a>
+        <nav class="topnav" aria-label="Primary">
+          <a href="/">Home</a>
+          <a href="/docs" class="active">Docs</a>
+          <a href="/blogs">Blog</a>
+          <a href="https://console.svc.plus/panel">Console</a>
+        </nav>
+      </header>
       <section class="hero">
-        <p class="eyebrow">docs.svc.plus</p>
+        <p class="eyebrow">{{ .Eyebrow }}</p>
         <h1>{{ .Heading }}</h1>
         <p class="subheading">{{ .Subheading }}</p>
       </section>
@@ -308,10 +352,94 @@ var publicDocsTemplate = template.Must(template.New("public-docs").Parse(`<!doct
         {{ end }}
       </section>
       {{ end }}
-      <footer>Generated {{ .GeneratedAt }}</footer>
+      <footer>XWorkTech Documentation · Generated {{ .GeneratedAt }}</footer>
     </div>
   </body>
 </html>`))
+
+func RenderPublicDocsHome(snapshot *content.Snapshot, baseURL, lang string) ([]byte, error) {
+	home := content.DocsHome{Title: "Documentation"}
+	if snapshot != nil {
+		if h, ok := snapshot.DocsHomeByLang[lang]; ok {
+			home = h
+		} else if h, ok := snapshot.DocsHomeByLang["default"]; ok {
+			home = h
+		}
+	}
+	canonical := strings.TrimRight(baseURL, "/") + "/docs"
+	var collections []content.DocCollection
+	if snapshot != nil {
+		collections = filterCollectionsByLang(snapshot.Collections, lang)
+	}
+	return executePublicDocsTemplate(publicDocsTemplateData{
+		Title:        home.Title + " | XWorkTech Docs",
+		Description:  home.Description,
+		CanonicalURL: canonical,
+		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
+		Eyebrow:      "XWorkTech Docs",
+		Heading:      home.Title,
+		Subheading:   home.Description,
+		IntroHTML:    template.HTML(home.HTML),
+		Collections:  collections,
+		Navigation:   pickDocsNavigation(snapshot, lang),
+		CurrentPath:  "/docs",
+		JSONLD: marshalJSONLD(map[string]any{
+			"@context":    "https://schema.org",
+			"@type":       "CollectionPage",
+			"name":        home.Title,
+			"description": home.Description,
+			"url":         canonical,
+		}),
+	})
+}
+
+func RenderPublicDocPage(snapshot *content.Snapshot, page content.DocPage, baseURL, lang string) ([]byte, error) {
+	path := "/docs/" + page.Collection.Slug + "/" + page.Version.Slug
+	canonical := strings.TrimRight(baseURL, "/") + path
+	var collections []content.DocCollection
+	if snapshot != nil {
+		collections = filterCollectionsByLang(snapshot.Collections, lang)
+	}
+	ld := map[string]any{
+		"@context":    "https://schema.org",
+		"@type":       "TechArticle",
+		"headline":    page.Version.Title,
+		"description": page.Version.Description,
+		"url":         canonical,
+		"publisher": map[string]any{
+			"@type": "Organization",
+			"name":  "XWorkTech",
+		},
+	}
+	if page.Version.UpdatedAt != "" {
+		ld["dateModified"] = page.Version.UpdatedAt
+	}
+	return executePublicDocsTemplate(publicDocsTemplateData{
+		Title:             page.Version.Title + " | XWorkTech Docs",
+		Description:       page.Version.Description,
+		CanonicalURL:      canonical,
+		GeneratedAt:       time.Now().UTC().Format(time.RFC3339),
+		Eyebrow:           "XWorkTech Docs",
+		Heading:           page.Version.Title,
+		Subheading:        page.Version.Description,
+		ArticleHTML:       template.HTML(page.Version.HTML),
+		Collections:       collections,
+		Navigation:        pickDocsNavigation(snapshot, lang),
+		Breadcrumbs:       page.Breadcrumbs,
+		TOC:               page.Version.TOC,
+		CurrentCollection: page.Collection.Slug,
+		CurrentPath:       path,
+		JSONLD:            marshalJSONLD(ld),
+	})
+}
+
+func executePublicDocsTemplate(data publicDocsTemplateData) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := publicDocsTemplate.Execute(&buf, data); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
 
 func (a *App) handlePublicDocs(w http.ResponseWriter, r *http.Request) {
 	trimmedPath := strings.TrimPrefix(r.URL.Path, "/docs")
@@ -332,25 +460,12 @@ func (a *App) handlePublicDocs(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) renderPublicDocsHome(w http.ResponseWriter, r *http.Request) {
 	lang := resolveLang(r)
-	snapshot := a.GetSnapshot()
-	home, ok := snapshot.DocsHomeByLang[lang]
-	if !ok {
-		home = snapshot.DocsHomeByLang["default"]
+	body, err := RenderPublicDocsHome(a.GetSnapshot(), requestBaseURL(r), lang)
+	if err != nil {
+		http.Error(w, "failed to render docs page", http.StatusInternalServerError)
+		return
 	}
-	navigation := pickDocsNavigation(snapshot, lang)
-
-	a.renderPublicDocsTemplate(w, http.StatusOK, publicDocsTemplateData{
-		Title:        home.Title + " | docs.svc.plus",
-		Description:  home.Description,
-		CanonicalURL: publicCanonicalURL(r, "/docs"),
-		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
-		Heading:      home.Title,
-		Subheading:   home.Description,
-		IntroHTML:    template.HTML(home.HTML),
-		Collections:  filterCollectionsByLang(snapshot.Collections, lang),
-		Navigation:   navigation,
-		CurrentPath:  "/docs",
-	})
+	writePublicHTML(w, http.StatusOK, body)
 }
 
 func (a *App) redirectCollectionHome(w http.ResponseWriter, r *http.Request, collection string) {
@@ -372,51 +487,55 @@ func (a *App) renderPublicDocPage(w http.ResponseWriter, r *http.Request, collec
 		return
 	}
 
-	a.renderPublicDocsTemplate(w, http.StatusOK, publicDocsTemplateData{
-		Title:             page.Version.Title + " | docs.svc.plus",
-		Description:       page.Version.Description,
-		CanonicalURL:      publicCanonicalURL(r, "/docs/"+collection+"/"+slug),
-		GeneratedAt:       time.Now().UTC().Format(time.RFC3339),
-		Heading:           page.Version.Title,
-		Subheading:        page.Version.Description,
-		ArticleHTML:       template.HTML(page.Version.HTML),
-		Collections:       filterCollectionsByLang(snapshot.Collections, lang),
-		Navigation:        pickDocsNavigation(snapshot, lang),
-		Breadcrumbs:       page.Breadcrumbs,
-		TOC:               page.Version.TOC,
-		CurrentCollection: page.Collection.Slug,
-		CurrentPath:       "/docs/" + collection + "/" + slug,
-	})
-}
-
-func (a *App) renderPublicDocsTemplate(
-	w http.ResponseWriter,
-	status int,
-	data publicDocsTemplateData,
-) {
-	var buf bytes.Buffer
-	if err := publicDocsTemplate.Execute(&buf, data); err != nil {
+	body, err := RenderPublicDocPage(snapshot, page, requestBaseURL(r), lang)
+	if err != nil {
 		http.Error(w, "failed to render docs page", http.StatusInternalServerError)
 		return
 	}
+	writePublicHTML(w, http.StatusOK, body)
+}
 
+func writePublicHTML(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", publicContentCacheControl)
+	w.Header().Set("X-Served-By", "content-service-go")
 	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(body)
+}
+
+func requestBaseURL(r *http.Request) string {
+	scheme := "https"
+	if proto := firstHeaderToken(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		scheme = proto
+	}
+	host := firstHeaderToken(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		host = "xworktech.com"
+	}
+	return scheme + "://" + host
+}
+
+func firstHeaderToken(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	first, _, _ := strings.Cut(raw, ",")
+	return strings.TrimSpace(first)
 }
 
 func publicCanonicalURL(r *http.Request, path string) string {
-	scheme := "https"
-	if r.TLS == nil {
-		if forwardedProto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); forwardedProto != "" {
-			scheme = forwardedProto
-		}
+	return requestBaseURL(r) + path
+}
+
+func marshalJSONLD(value any) template.JS {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return ""
 	}
-	host := strings.TrimSpace(r.Host)
-	if host == "" {
-		host = "docs.svc.plus"
-	}
-	return scheme + "://" + host + path
+	return template.JS(raw)
 }
 
 func pickDocsNavigation(snapshot *content.Snapshot, lang string) content.DocsNavigation {

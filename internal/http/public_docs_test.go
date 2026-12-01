@@ -87,14 +87,26 @@ func TestPublicDocsRoutes(t *testing.T) {
 
 	t.Run("renders document page", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/docs/guide/overview", nil)
+		req.Header.Set("X-Forwarded-Host", "xworktech.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "Guide body.") {
-			t.Fatalf("expected guide body HTML, got %q", rec.Body.String())
+		if got := rec.Header().Get("X-Served-By"); got != "content-service-go" {
+			t.Fatalf("expected X-Served-By content-service-go, got %q", got)
+		}
+		if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "s-maxage=300") {
+			t.Fatalf("expected Cache-Control s-maxage=300, got %q", got)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "Guide body.") ||
+			!strings.Contains(body, `https://xworktech.com/docs/guide/overview`) ||
+			!strings.Contains(body, `"@type":"TechArticle"`) ||
+			!strings.Contains(body, "XWorkTech Docs") {
+			t.Fatalf("expected guide body, canonical URL, and JSON-LD HTML, got %q", body)
 		}
 	})
 
