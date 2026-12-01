@@ -177,6 +177,39 @@ func (a *App) handleDocsHome(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, home)
 }
 
+func isSummaryRequest(r *http.Request) bool {
+	val := strings.TrimSpace(r.URL.Query().Get("summary"))
+	return val == "1" || strings.EqualFold(val, "true")
+}
+
+func summarizeBlogPosts(posts []content.BlogPost) []content.BlogPost {
+	out := make([]content.BlogPost, len(posts))
+	for i, post := range posts {
+		post.HTML = ""
+		post.Plaintext = ""
+		post.TOC = nil
+		out[i] = post
+	}
+	return out
+}
+
+func summarizeDocCollections(collections []content.DocCollection) []content.DocCollection {
+	out := make([]content.DocCollection, len(collections))
+	for i, col := range collections {
+		versions := make([]content.DocVersion, len(col.Versions))
+		for j, version := range col.Versions {
+			version.HTML = ""
+			version.Markdown = ""
+			version.Plaintext = ""
+			version.TOC = nil
+			versions[j] = version
+		}
+		col.Versions = versions
+		out[i] = col
+	}
+	return out
+}
+
 func (a *App) handleDocCollections(w http.ResponseWriter, r *http.Request) {
 	lang := resolveLang(r)
 	snapshot := a.GetSnapshot()
@@ -185,6 +218,9 @@ func (a *App) handleDocCollections(w http.ResponseWriter, r *http.Request) {
 	if lang != "default" {
 		// Return collections with language-specific metadata
 		collections = filterCollectionsByLang(collections, lang)
+	}
+	if isSummaryRequest(r) {
+		collections = summarizeDocCollections(collections)
 	}
 	writeJSON(w, http.StatusOK, collections)
 }
@@ -419,8 +455,12 @@ func (a *App) handleBlogs(w http.ResponseWriter, r *http.Request) {
 	if end > total {
 		end = total
 	}
+	posts := filtered[start:end]
+	if isSummaryRequest(r) {
+		posts = summarizeBlogPosts(posts)
+	}
 	writeJSON(w, http.StatusOK, content.BlogList{
-		Posts:      filtered[start:end],
+		Posts:      posts,
 		Categories: a.GetSnapshot().BlogCategories,
 		Page:       page,
 		PageSize:   pageSize,
