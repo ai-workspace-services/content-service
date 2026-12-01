@@ -1,0 +1,163 @@
+name: Deploy Content Edge (Pages + Worker)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cmd/static-export/**"
+      - "internal/content/**"
+      - "internal/http/**"
+      - "workers/content-edge/**"
+      - ".github/workflows/deploy-content-edge.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cmd/static-export/**"
+      - "internal/content/**"
+      - "internal/http/**"
+      - "workers/content-edge/**"
+      - ".github/workflows/deploy-content-edge.yml"
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  validate:
+    name: Validate Go Static Export and Cloudflare Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out content-service
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Run Go unit tests
+        run: go test ./...
+
+      - name: Clone public knowledge repository
+        run: git clone --depth 1 https://github.com/ai-workspace-services/knowledge.git ./knowledge
+
+      - name: Build static Cloudflare Pages bundle
+        run: |
+          go run ./cmd/static-export \
+            -repo ./knowledge \
+            -out ./dist-pages \
+            -base-url https://xworktech.com
+          test -s ./dist-pages/docs/index.html
+          test -s ./dist-pages/blogs/index.html
+          test -s ./dist-pages/_redirects
+          test -s ./dist-pages/_headers
+          test -s ./dist-pages/manifest.json
+          cat ./dist-pages/manifest.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: workers/content-edge/package-lock.json
+
+      - name: Typecheck and test Cloudflare Worker
+        working-directory: workers/content-edge
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+  deploy-edge:
+    name: Deploy Cloudflare Pages and Worker
+    needs: [validate]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: prod
+    concurrency:
+      group: content-service-edge-prod
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out content-service
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: workers/content-edge/package-lock.json
+
+      - name: Install Cloudflare Worker dependencies
+        working-directory: workers/content-edge
+        run: npm ci
+
+      - name: Clone public knowledge repository and export static site
+        run: |
+          git clone --depth 1 https://github.com/ai-workspace-services/knowledge.git ./knowledge
+          go run ./cmd/static-export \
+            -repo ./knowledge \
+            -out ./dist-pages \
+            -base-url https://xworktech.com
+          cat ./dist-pages/manifest.json
+
+      - name: Authenticate to Vault and fetch Cloudflare credentials
+        uses: hashicorp/vault-action@v4
+        with:
+          url: https://vault.svc.plus
+          method: jwt
+          role: github-actions-content-service-edge-prod
+          jwtGithubAudience: vault
+          secrets: |
+            kv/data/prod/serverless/cloudflare CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ACCOUNT_ID ;
+            kv/data/prod/serverless/cloudflare CLOUDFLARE_API_TOKEN | CLOUDFLARE_API_TOKEN
+
+      - name: Ensure Cloudflare Pages project exists and deploy static bundle
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx --prefix workers/content-edge wrangler pages project create xworktech-content-pages --production-branch main || true
+          npx --prefix workers/content-edge wrangler pages deploy ./dist-pages \
+            --project-name xworktech-content-pages \
+            --branch main \
+            --commit-dirty=true
+
+      - name: Deploy content-service-edge Worker
+        working-directory: workers/content-edge
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx wrangler deploy
+
+      - name: Smoke-check Cloudflare Edge endpoints
+        run: |
+          set -euo pipefail
+          BASE_URL="https://content-service-edge.manbuzhe2008.workers.dev"
+
+          HEALTHZ=$(curl -fsS --retry 8 --retry-delay 3 --retry-all-errors --max-time 15 "${BASE_URL}/healthz")
+          echo "HEALTHZ=${HEALTHZ}"
+          echo "${HEALTHZ}" | grep -q '"runtime":"cloudflare-worker"'
+
+          echo "Checking /docs and /blogs"
+          curl -fsSI --retry 5 --retry-delay 2 --max-time 15 "${BASE_URL}/docs" | grep -iq 'X-Content-Edge: cf-worker-pages'
+          curl -fsSI --retry 5 --retry-delay 2 --max-time 15 "${BASE_URL}/blogs" | grep -iq 'X-Content-Edge: cf-worker-pages'
+
+          echo "Checking /blog 301 redirect"
+          BLOG_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/blog")
+          echo "BLOG_CODE=${BLOG_CODE}"
+          test "${BLOG_CODE}" = "301"

@@ -109,6 +109,10 @@ func (a *App) Routes() http.Handler {
 	mux.Handle("/internal/debug/tracing", observability.DebugTracingHandler("web-saas-content", a.cfg.InternalServiceToken))
 	mux.HandleFunc("/docs", a.handlePublicDocs)
 	mux.HandleFunc("/docs/", a.handlePublicDocs)
+	mux.HandleFunc("/blogs", a.handlePublicBlogs)
+	mux.HandleFunc("/blogs/", a.handlePublicBlogs)
+	mux.HandleFunc("/blog", a.handlePublicBlogRedirect)
+	mux.HandleFunc("/blog/", a.handlePublicBlogRedirect)
 
 	api := http.NewServeMux()
 	api.HandleFunc("/api/v1/docs/home", a.handleDocsHome)

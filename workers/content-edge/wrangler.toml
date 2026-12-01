@@ -1,0 +1,7 @@
+name = "content-service-edge"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+[vars]
+CONTENT_PAGES_ORIGIN = "https://xworktech-content-pages.pages.dev"
+CANONICAL_ORIGIN = "https://xworktech.com"
