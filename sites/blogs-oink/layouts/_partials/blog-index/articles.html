@@ -1,0 +1,9 @@
+<section class="xworktech-blog-articles" aria-labelledby="xworktech-blog-articles">
+  <h2 id="xworktech-blog-articles">{{ .home.Params.latest_heading }}</h2>
+  <div class="xworktech-blog-entries">
+    {{ range .articles }}
+      {{ partial "blog-index/entry.html" (dict "article" .) }}
+    {{ end }}
+  </div>
+  {{ partial "pagination.html" .home }}
+</section>

@@ -1,0 +1,12 @@
+{{- $articles := .pager.Pages -}}
+{{ if eq .pager.PageNumber 1 }}
+  {{ with index $articles 0 }}
+    <section class="xworktech-blog-feature">
+      {{ partial "blog-index/entry.html" (dict "article" . "featured" true) }}
+      <a class="xworktech-blog-read" href="{{ .RelPermalink }}">{{ $.home.Params.read_article }} <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+    </section>
+    {{ $articles = after 1 $articles }}
+  {{ end }}
+{{ end }}
+{{ partial "blog-index/topics.html" .home }}
+{{ partial "blog-index/articles.html" (dict "home" .home "articles" $articles) }}

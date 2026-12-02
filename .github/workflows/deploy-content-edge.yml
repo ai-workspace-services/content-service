@@ -5,17 +5,31 @@ on:
     branches: [main]
     paths:
       - "cmd/static-export/**"
+      - "cmd/oink-sync/**"
+      - "sites/blogs-oink/**"
+      - ".github/scripts/install-content-hugo.sh"
+      - ".github/scripts/smoke-content-edge.sh"
       - "internal/content/**"
       - "internal/http/**"
+      - "internal/render/**"
       - "workers/content-edge/**"
+      - "go.mod"
+      - "go.sum"
       - ".github/workflows/deploy-content-edge.yml"
   push:
     branches: [main]
     paths:
       - "cmd/static-export/**"
+      - "cmd/oink-sync/**"
+      - "sites/blogs-oink/**"
+      - ".github/scripts/install-content-hugo.sh"
+      - ".github/scripts/smoke-content-edge.sh"
       - "internal/content/**"
       - "internal/http/**"
+      - "internal/render/**"
       - "workers/content-edge/**"
+      - "go.mod"
+      - "go.sum"
       - ".github/workflows/deploy-content-edge.yml"
   schedule:
     - cron: "15 */6 * * *"
@@ -23,11 +37,10 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   validate:
-    name: Validate Go Static Export and Cloudflare Worker
+    name: Validate Go, OINK templates and Cloudflare Worker
     runs-on: ubuntu-latest
     steps:
       - name: Check out content-service
@@ -41,21 +54,27 @@ jobs:
       - name: Run Go unit tests
         run: go test ./...
 
-      - name: Clone public knowledge repository
-        run: git clone --depth 1 https://github.com/ai-workspace-services/knowledge.git ./knowledge
+      - name: Install Hugo Extended
+        run: .github/scripts/install-content-hugo.sh
 
-      - name: Build static Cloudflare Pages bundle
-        run: |
-          go run ./cmd/static-export \
-            -repo ./knowledge \
-            -out ./dist-pages \
-            -base-url https://xworktech.com
-          test -s ./dist-pages/docs/index.html
-          test -s ./dist-pages/blogs/index.html
-          test -s ./dist-pages/_redirects
-          test -s ./dist-pages/_headers
-          test -s ./dist-pages/manifest.json
-          cat ./dist-pages/manifest.json
+      - name: Clone public knowledge repository with article history
+        run: git clone --no-tags https://github.com/ai-workspace-services/knowledge.git ./knowledge
+
+      - name: Build and verify Cloudflare Pages bundle
+        run: sites/blogs-oink/build-pages.sh ./knowledge ./dist-pages all
+
+      - name: Archive validated Pages bundle
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: tar -czf content-pages.tar.gz dist-pages
+
+      - name: Upload validated Pages bundle
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: content-pages
+          path: content-pages.tar.gz
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -87,11 +106,6 @@ jobs:
       - name: Check out content-service
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -103,14 +117,13 @@ jobs:
         working-directory: workers/content-edge
         run: npm ci
 
-      - name: Clone public knowledge repository and export static site
-        run: |
-          git clone --depth 1 https://github.com/ai-workspace-services/knowledge.git ./knowledge
-          go run ./cmd/static-export \
-            -repo ./knowledge \
-            -out ./dist-pages \
-            -base-url https://xworktech.com
-          cat ./dist-pages/manifest.json
+      - name: Download the validated Pages bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: content-pages
+
+      - name: Extract Pages bundle
+        run: tar -xzf content-pages.tar.gz
 
       - name: Authenticate to Vault and fetch Cloudflare credentials
         uses: hashicorp/vault-action@v4
@@ -122,6 +135,16 @@ jobs:
           secrets: |
             kv/data/prod/serverless/cloudflare CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ACCOUNT_ID ;
             kv/data/prod/serverless/cloudflare CLOUDFLARE_API_TOKEN | CLOUDFLARE_API_TOKEN
+
+      # Release the compatible Worker before publishing HTML that uses the new assets.
+      - name: Deploy content-service-edge Worker
+        working-directory: workers/content-edge
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx wrangler deploy
 
       - name: Ensure Cloudflare Pages project exists and deploy static bundle
         env:
@@ -135,29 +158,5 @@ jobs:
             --branch main \
             --commit-dirty=true
 
-      - name: Deploy content-service-edge Worker
-        working-directory: workers/content-edge
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          npx wrangler deploy
-
       - name: Smoke-check Cloudflare Edge endpoints
-        run: |
-          set -euo pipefail
-          BASE_URL="https://content-service-edge.manbuzhe2008.workers.dev"
-
-          HEALTHZ=$(curl -fsS --retry 8 --retry-delay 3 --retry-all-errors --max-time 15 "${BASE_URL}/healthz")
-          echo "HEALTHZ=${HEALTHZ}"
-          echo "${HEALTHZ}" | grep -q '"runtime":"cloudflare-worker"'
-
-          echo "Checking /docs and /blogs"
-          curl -fsSI --retry 5 --retry-delay 2 --max-time 15 "${BASE_URL}/docs" | grep -iq 'X-Content-Edge: cf-worker-pages'
-          curl -fsSI --retry 5 --retry-delay 2 --max-time 15 "${BASE_URL}/blogs" | grep -iq 'X-Content-Edge: cf-worker-pages'
-
-          echo "Checking /blog 301 redirect"
-          BLOG_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${BASE_URL}/blog")
-          echo "BLOG_CODE=${BLOG_CODE}"
-          test "${BLOG_CODE}" = "301"
+        run: .github/scripts/smoke-content-edge.sh

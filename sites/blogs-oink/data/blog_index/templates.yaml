@@ -1,0 +1,9 @@
+- key: journal
+  partial: blog-index/templates/journal.html
+  label: { zh: 侧栏列表, en: Sidebar list }
+- key: topics
+  partial: blog-index/templates/topics.html
+  label: { zh: 专栏网格, en: Topic grid }
+- key: reading
+  partial: blog-index/templates/reading.html
+  label: { zh: 精选阅读, en: Featured reading }

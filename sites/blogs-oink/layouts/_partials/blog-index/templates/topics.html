@@ -1,0 +1,9 @@
+<nav class="xworktech-blog-topics" aria-labelledby="xworktech-blog-topics">
+  <h2 id="xworktech-blog-topics">{{ .home.Params.columns_heading }}</h2>
+  <ul>
+    {{ range .home.Sections.ByWeight }}
+    <li><a href="{{ .RelPermalink }}">{{ .Title }}</a><p>{{ .Description }}</p></li>
+    {{ end }}
+  </ul>
+</nav>
+{{ partial "blog-index/articles.html" (dict "home" .home "articles" .pager.Pages) }}

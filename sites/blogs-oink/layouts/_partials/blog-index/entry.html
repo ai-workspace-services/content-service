@@ -1,0 +1,13 @@
+{{- $article := .article -}}
+<article class="xworktech-blog-entry">
+  <div class="xworktech-blog-meta">
+    {{ with $article.Date }}<time datetime="{{ .Format "2006-01-02" }}">{{ .Format "2006-01-02" }}</time>{{ end }}
+    {{ with $article.FirstSection }}<a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ end }}
+  </div>
+  {{ if .featured }}
+  <h2 class="xworktech-blog-entry-title"><a href="{{ $article.RelPermalink }}">{{ $article.Title }}</a></h2>
+  {{ else }}
+  <h3 class="xworktech-blog-entry-title"><a href="{{ $article.RelPermalink }}">{{ $article.Title }}</a></h3>
+  {{ end }}
+  {{ with $article.Description }}<p>{{ . | plainify }}</p>{{ end }}
+</article>

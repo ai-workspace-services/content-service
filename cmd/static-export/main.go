@@ -54,11 +54,12 @@ func exportStaticSite(repoPath, outDir, baseURL string) (exportManifest, error) 
 	if err != nil {
 		return exportManifest{}, fmt.Errorf("render docs home: %w", err)
 	}
-	if err := writeArtifact(filepath.Join(outDir, "docs", "index.html"), docsHomeHTML); err != nil {
+	if err := writeDocPage(outDir, "/docs", docsHomeHTML, "XWorkTech Documentation", ""); err != nil {
 		return exportManifest{}, err
 	}
 
 	exportedDocs := make(map[string]struct{})
+	docVersions := make(map[string]string)
 	for _, col := range snapshot.Collections {
 		if col.DefaultVersionSlug != "" {
 			if page, ok := snapshot.PagesByKey[col.Slug+"::"+col.DefaultVersionSlug]; ok {
@@ -66,7 +67,7 @@ func exportStaticSite(repoPath, outDir, baseURL string) (exportManifest, error) 
 				if renderErr != nil {
 					return exportManifest{}, fmt.Errorf("render collection %s default page: %w", col.Slug, renderErr)
 				}
-				if err := writeArtifact(filepath.Join(outDir, "docs", col.Slug, "index.html"), html); err != nil {
+				if err := writeDocPage(outDir, "/docs/"+col.Slug, html, page.Version.Title, page.Version.Markdown); err != nil {
 					return exportManifest{}, err
 				}
 			}
@@ -87,11 +88,16 @@ func exportStaticSite(repoPath, outDir, baseURL string) (exportManifest, error) 
 			if renderErr != nil {
 				return exportManifest{}, fmt.Errorf("render doc %s/%s: %w", col.Slug, ver.Slug, renderErr)
 			}
-			target := filepath.Join(outDir, "docs", filepath.FromSlash(col.Slug), filepath.FromSlash(ver.Slug), "index.html")
-			if err := writeArtifact(target, html); err != nil {
+			route := "/docs/" + col.Slug + "/" + ver.Slug
+			docVersions[route] = ver.Title
+			if err := writeDocPage(outDir, route, html, ver.Title, page.Version.Markdown); err != nil {
 				return exportManifest{}, err
 			}
 		}
+	}
+
+	if err := exportDocIndexes(outDir, baseURL, snapshot.Collections, docVersions); err != nil {
+		return exportManifest{}, err
 	}
 
 	blogsHTML, err := httpapi.RenderPublicBlogList(snapshot, baseURL, "default")

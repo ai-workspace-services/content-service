@@ -1,0 +1,12 @@
+brand:
+  name: XWorkTech
+  tagline: 工程博客与知识专栏
+columns:
+  - title: 阅读
+    links:
+      - { label: 博客, url: ./ }
+      - { label: RSS, url: index.xml }
+  - title: XWorkTech
+    links:
+      - { label: 产品文档, url: 'https://console.svc.plus/docs' }
+      - { label: 控制台, url: 'https://console.svc.plus/panel' }
