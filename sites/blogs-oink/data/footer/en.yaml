@@ -1,0 +1,12 @@
+brand:
+  name: XWorkTech
+  tagline: Engineering articles and knowledge
+columns:
+  - title: Read
+    links:
+      - { label: Blog, url: ./ }
+      - { label: RSS, url: index.xml }
+  - title: XWorkTech
+    links:
+      - { label: Product docs, url: 'https://console.svc.plus/docs' }
+      - { label: Console, url: 'https://console.svc.plus/panel' }

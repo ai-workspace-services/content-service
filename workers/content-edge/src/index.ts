@@ -14,15 +14,51 @@ const DEFAULT_PAGES_ORIGIN = "https://xworktech-content-pages.pages.dev";
 const PUBLIC_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
 const UPSTREAM_TIMEOUT_MS = 4000;
 
+const STATIC_ASSET = /\.(?:css|m?js|json|xml|rss|txt|md|svg|avif|gif|png|jpe?g|webp|ico|woff2?|ttf|otf|map|wasm|pdf|mp[34]|webm|ogg)$/i;
+const FINGERPRINT = /\.[a-f0-9]{16,}\.[a-z0-9]+$/i;
+const FINGERPRINT_CACHE_CONTROL = "public, max-age=86400, s-maxage=86400";
+
 function normalizeContentPath(pathname: string): string | null {
-  if (pathname.includes("..") || pathname.includes("\\") || pathname.includes("\0")) {
+  try {
+    const decoded = decodeURIComponent(pathname);
+    if (decoded.includes("\\") || decoded.includes("\0") || decoded.split("/").includes("..")) {
+      return null;
+    }
+  } catch {
     return null;
   }
-  const collapsed = pathname.replace(/\/+/g, "/");
-  if (collapsed.length > 1 && collapsed.endsWith("/")) {
-    return collapsed.slice(0, -1);
+  return pathname.replace(/\/+/g, "/");
+}
+
+function redirect(path: string, status = 301): Response {
+  return new Response(null, {
+    status,
+    headers: {
+      Location: path,
+      "Cache-Control": PUBLIC_CACHE_CONTROL,
+      "X-Content-Edge": "cf-worker-redirect",
+    },
+  });
+}
+
+function unavailable(reason: string, status: number): Response {
+  return new Response(reason, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function pagesRedirect(response: Response, origin: URL): URL | null {
+  if (![301, 302, 303, 307, 308].includes(response.status)) {
+    return null;
   }
-  return collapsed;
+  const location = response.headers.get("Location");
+  if (!location) {
+    return null;
+  }
+  try {
+    const target = new URL(location, origin);
+    return target.origin === origin.origin && /^\/(?:docs|blogs)(?:\/|$)/.test(target.pathname) ? target : null;
+  } catch {
+    return null;
+  }
 }
 
 function getPagesOrigin(env?: ContentEdgeEnv): string {
@@ -81,16 +117,11 @@ export function createApp(deps: ContentEdgeDeps = {}) {
   const handleBlogRedirect = (c: Context<{ Bindings: ContentEdgeEnv }>) => {
     const reqUrl = new URL(c.req.url);
     const suffix = reqUrl.pathname.replace(/^\/blog(?=\/|$)/, "/blogs");
-    const cleanPath = normalizeContentPath(suffix) ?? "/blogs";
-    const target = `${cleanPath}${reqUrl.search}`;
-    return new Response(null, {
-      status: 301,
-      headers: {
-        Location: target,
-        "Cache-Control": PUBLIC_CACHE_CONTROL,
-        "X-Content-Edge": "cf-worker-redirect",
-      },
-    });
+    const cleanPath = normalizeContentPath(suffix);
+    if (!cleanPath) {
+      return unavailable("Invalid redirect path", 400);
+    }
+    return redirect(`${cleanPath === "/blogs" ? "/blogs/" : cleanPath}${reqUrl.search}`);
   };
 
   app.on(["GET", "HEAD"], "/blog", (c) => handleBlogRedirect(c));
@@ -104,55 +135,78 @@ export function createApp(deps: ContentEdgeDeps = {}) {
       return new Response("Bad Request", { status: 400 });
     }
 
-    const pagesOrigin = getPagesOrigin(c.env);
-    const targetUrl = `${pagesOrigin}${cleanPath}`;
+    const asset = STATIC_ASSET.test(cleanPath);
+    // Pages uses directory URLs for index.html. Retain the existing /docs and
+    // /blogs 200 behavior while distinguishing Pages redirects for old slugs.
+    const target = new URL(`${getPagesOrigin(c.env)}${cleanPath.replace(/\/$/, "")}`);
     const cache = deps.cache === undefined ? getDefaultEdgeCache() : deps.cache;
-    const cacheKey = new Request(targetUrl, { method: "GET" });
+    const cacheUrl = new URL(target);
+    cacheUrl.searchParams.set("edge-cache", "oink-v1");
+    const cacheKey = new Request(cacheUrl, { method: "GET" });
+    const head = c.req.method === "HEAD";
 
-    if (cache && c.req.method === "GET") {
+    if (cache) {
       try {
         const cached = await cache.match(cacheKey);
         if (cached) {
           const hitHeaders = new Headers(cached.headers);
-          hitHeaders.set("X-Content-Edge", "cf-worker-pages");
           hitHeaders.set("X-Cache-Status", "HIT");
-          return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+          return new Response(head ? null : cached.body, { status: cached.status, headers: hitHeaders });
         }
       } catch {
-        // Ignore Edge Cache lookup errors and continue to Cloudflare Pages origin.
+        // Cache lookup failure leaves the Pages origin available.
       }
     }
 
+    const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+    const headersForPages = { Accept: asset ? "*/*" : "text/html,application/xhtml+xml" };
     let upstream: Response;
     try {
-      upstream = await fetchFn(targetUrl, {
-        method: "GET",
-        redirect: "follow",
-        headers: {
-          Accept: "text/html,application/xhtml+xml",
-        },
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
+      upstream = await fetchFn(target.toString(), { redirect: "manual", headers: headersForPages, signal });
+      const location = pagesRedirect(upstream, target);
+      if (location) {
+        await upstream.body?.cancel();
+        if (location.pathname === `${target.pathname}/` && !location.search && !location.hash) {
+          upstream = await fetchFn(location.toString(), { redirect: "manual", headers: headersForPages, signal });
+        } else {
+          return redirect(`${location.pathname}${location.search || reqUrl.search}${location.hash}`, upstream.status);
+        }
+      }
     } catch {
-      return originFallbackResponse("pages_fetch_error");
+      return asset ? unavailable("Pages asset unavailable", 504) : originFallbackResponse("pages_fetch_error");
     }
 
-    const contentType = upstream.headers.get("content-type") ?? "";
-    if (upstream.status !== 200 || !contentType.toLowerCase().includes("text/html")) {
-      return originFallbackResponse(`pages_status_${upstream.status}`);
+    const contentType = upstream.headers.get("Content-Type") ?? "";
+    const isHTML = /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType);
+    if (upstream.status !== 200) {
+      await upstream.body?.cancel();
+      if (!asset && (upstream.status === 404 || upstream.status >= 500)) {
+        return originFallbackResponse(`pages_status_${upstream.status}`);
+      }
+      // Fluxgate handles the Pages status independently of the explicit HTML fallback.
+      const status = upstream.status >= 400 ? upstream.status : 424;
+      return unavailable("Pages response unavailable", status);
+    }
+    if (isHTML === asset || !contentType) {
+      await upstream.body?.cancel();
+      return unavailable("Unexpected Pages content type", asset ? 404 : 415);
     }
 
-    const headers = new Headers();
-    headers.set("Content-Type", "text/html; charset=utf-8");
-    headers.set("Cache-Control", PUBLIC_CACHE_CONTROL);
-    headers.set("X-Content-Edge", "cf-worker-pages");
-    headers.set("X-Cache-Status", "MISS");
-    headers.set("Vary", "Accept-Encoding");
-
-    const response = new Response(c.req.method === "HEAD" ? null : upstream.body, {
-      status: 200,
-      headers,
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Cache-Control": asset && FINGERPRINT.test(cleanPath) ? FINGERPRINT_CACHE_CONTROL : PUBLIC_CACHE_CONTROL,
+      "X-Content-Edge": "cf-worker-pages",
+      "X-Cache-Status": "MISS",
+      "X-Content-Type-Options": "nosniff",
+      Vary: "Accept-Encoding",
     });
+    if (contentType.toLowerCase().startsWith("image/svg+xml")) {
+      headers.set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    }
+    if (head) {
+      await upstream.body?.cancel();
+    }
+    const response = new Response(head ? null : upstream.body, { status: 200, headers });
 
     if (cache && c.req.method === "GET") {
       const toCache = response.clone();

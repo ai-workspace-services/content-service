@@ -1,0 +1,4 @@
+<div class="xworktech-blog-columns">
+  {{ partial "blog-index/topics.html" .home }}
+  {{ partial "blog-index/articles.html" (dict "home" .home "articles" .pager.Pages) }}
+</div>

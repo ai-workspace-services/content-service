@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -85,14 +86,18 @@ func ExtractExcerpt(source string) string {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		
+
 		// Remove images first so their alt text doesn't end up in the excerpt
 		plain := imageRe.ReplaceAllString(trimmed, "")
 		plain = formattingRe.ReplaceAllString(linkRe.ReplaceAllString(plain, "$1"), "")
 		plain = strings.Join(strings.Fields(plain), " ")
 		if plain != "" {
 			if len(plain) > 220 {
-				return strings.TrimSpace(plain[:220]) + "..."
+				end := 220
+				for !utf8.RuneStart(plain[end]) {
+					end--
+				}
+				return strings.TrimSpace(plain[:end]) + "..."
 			}
 			return plain
 		}

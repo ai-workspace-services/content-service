@@ -3,6 +3,7 @@ package render
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRenderMarkdownKeepsMermaidCodeBlockForClientRendering(t *testing.T) {
@@ -12,5 +13,13 @@ func TestRenderMarkdownKeepsMermaidCodeBlockForClientRendering(t *testing.T) {
 	}
 	if !strings.Contains(html, `class="language-mermaid"`) {
 		t.Fatalf("expected Mermaid language class in rendered HTML, got %q", html)
+	}
+}
+
+func TestExtractExcerptTruncatesAtRuneBoundary(t *testing.T) {
+	source := "# Title\n\n" + strings.Repeat("汉", 75)
+	result := ExtractExcerpt(source)
+	if !utf8.ValidString(result) || result != strings.Repeat("汉", 73)+"..." {
+		t.Fatalf("invalid excerpt at byte boundary: %q", result)
 	}
 }

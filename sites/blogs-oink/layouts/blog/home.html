@@ -1,0 +1,39 @@
+{{ define "main" }}
+{{- $name := .Site.Params.blogindextemplate -}}
+{{- $templates := hugo.Data.blog_index.templates -}}
+{{- $active := where $templates "key" $name -}}
+{{- if not $active }}{{ errorf "unknown blogIndexTemplate %q" $name }}{{ end -}}
+{{- $locale := .Site.Language.Lang -}}
+{{- $articles := where .Site.RegularPages "Type" "blog" -}}
+{{- $pager := .Paginate $articles.ByDate.Reverse 12 -}}
+{{- $context := dict "home" . "pager" $pager -}}
+<div class="xworktech-blog-index xworktech-blog-index--{{ $name }}" data-blog-template="{{ $name }}">
+  <header class="xworktech-blog-masthead">
+    <div>
+      <h1>{{ .Title }}</h1>
+      <p>{{ .Description }}</p>
+    </div>
+    <label class="xworktech-blog-layout" hidden>
+      <span>{{ .Params.layout_label }}</span>
+      <select data-blog-layout-select>
+        {{ range $templates }}
+          <option value="{{ .key }}"{{ if eq .key $name }} selected{{ end }}>{{ index .label $locale }}</option>
+        {{ end }}
+      </select>
+    </label>
+  </header>
+  <div data-blog-layout-content>
+    {{ range $active }}
+      {{ partial .partial $context }}
+    {{ end }}
+  </div>
+  {{ range $templates }}
+    {{ if ne .key $name }}
+      <template data-blog-layout-option="{{ .key }}">{{ partial .partial $context }}</template>
+    {{ end }}
+  {{ end }}
+</div>
+{{ with resources.Get "js/blog-index-preferences.js" | minify | fingerprint }}
+<script defer src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}"></script>
+{{ end }}
+{{ end }}

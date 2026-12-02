@@ -27,6 +27,11 @@ func TestExportStaticSite(t *testing.T) {
 
 	requiredFiles := []string{
 		filepath.Join(outDir, "docs", "index.html"),
+		filepath.Join(outDir, "docs", "index.md"),
+		filepath.Join(outDir, "docs", "llms.txt"),
+		filepath.Join(outDir, "docs", "sitemap.xml"),
+		filepath.Join(outDir, "docs", "guide", "index.md"),
+		filepath.Join(outDir, "docs", "guide", "usage", "cli", "index.md"),
 		filepath.Join(outDir, "docs", "guide", "index.html"),
 		filepath.Join(outDir, "docs", "guide", "overview", "index.html"),
 		filepath.Join(outDir, "docs", "guide", "usage", "cli", "index.html"),
@@ -52,6 +57,21 @@ func TestExportStaticSite(t *testing.T) {
 	}
 	if !strings.Contains(string(cliHTML), `https://xworktech.com/docs/guide/usage/cli`) {
 		t.Fatalf("expected canonical URL in exported doc HTML")
+	}
+
+	for file, value := range map[string]string{
+		"docs/llms.txt":                 "https://xworktech.com/docs/guide/usage/cli/index.md",
+		"docs/sitemap.xml":              "<loc>https://xworktech.com/docs/guide/usage/cli</loc>",
+		"docs/index.md":                 "https://xworktech.com/docs/guide/index.md",
+		"docs/guide/usage/cli/index.md": "Run commands cleanly.",
+	} {
+		raw, err := os.ReadFile(filepath.Join(outDir, filepath.FromSlash(file)))
+		if err != nil || !strings.Contains(string(raw), value) {
+			t.Errorf("%s must contain %q: %v", file, value, err)
+		}
+	}
+	if !strings.Contains(string(cliHTML), `rel="alternate" type="text/markdown" href="/docs/guide/usage/cli/index.md"`) {
+		t.Error("doc HTML does not advertise its Markdown representation")
 	}
 
 	manifestRaw, err := os.ReadFile(filepath.Join(outDir, "manifest.json"))

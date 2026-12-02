@@ -1,0 +1,9 @@
+<nav class="xworktech-blog-topics" aria-labelledby="xworktech-blog-topics">
+  <h2 id="xworktech-blog-topics">{{ .Params.columns_heading }}</h2>
+  <ul>
+    <li><a href="{{ .RelPermalink }}" aria-current="page">{{ .Params.all_articles }}</a></li>
+    {{ range .Sections.ByWeight }}
+    <li><a href="{{ .RelPermalink }}">{{ .Title }}</a></li>
+    {{ end }}
+  </ul>
+</nav>
