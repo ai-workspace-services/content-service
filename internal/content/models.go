@@ -76,6 +76,7 @@ type BlogPost struct {
 	Title      string        `json:"title"`
 	Author     string        `json:"author,omitempty"`
 	Date       string        `json:"date,omitempty"`
+	UpdatedAt  string        `json:"updatedAt,omitempty"`
 	Tags       []string      `json:"tags"`
 	Excerpt    string        `json:"excerpt"`
 	HTML       string        `json:"html"`

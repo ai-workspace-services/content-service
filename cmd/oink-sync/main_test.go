@@ -28,10 +28,12 @@ func TestSyncKnowledge(t *testing.T) {
 	const history = "content/00-global/essays/2025-Historical-Note.md"
 	const zh = "content/02-iac-devops/2026-02-03-Paired.zh.md"
 	const en = "content/02-iac-devops/2026-02-03-Paired.en.md"
+	const summaryPost = "content/02-iac-devops/2026-02-04-Summary-Metadata.en.md"
 	write("LICENSE", "Fixture license")
 	write(history, "# 历史笔记\n\n这是一篇没有页头的历史文章。\n")
 	write(zh, "# 构建与发布\n\n工程交付记录。\n")
 	write(en, "---\ntitle: Release notes\nauthor: Original Author\ndescription: Notes on CI: a legacy colon\ntags: [ci, delivery]\n---\n\nText.\n\n![Cover](/assets/images/cover.png)\n\n[中文](2026-02-03-Paired.zh.md#step)\n\n![Diagram](diagram.svg)\n")
+	write(summaryPost, "---\ntitle: Summary Post\nsummary: Explicit summary metadata\npublishedAt: 2026-02-04\nupdatedAt: 2026-02-10\nauthor: \"  \"\n---\n\nBody text.\n")
 	write("assets/images/cover.png", "image")
 	write("content/02-iac-devops/diagram.svg", "<svg/>")
 	write("content/website/ignored.md", "# Do not export\n")
@@ -44,7 +46,7 @@ func TestSyncKnowledge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Articles["zh"] != 2 || report.Articles["en"] != 1 || report.Pairs != 1 || report.Assets != 2 {
+	if report.Articles["zh"] != 2 || report.Articles["en"] != 2 || report.Pairs != 1 || report.Assets != 2 {
 		t.Fatalf("unexpected counts: %+v", report)
 	}
 	if len(report.Unresolved) != 0 || report.Pages["content/website/ignored.md"] != "" {
@@ -72,6 +74,16 @@ func TestSyncKnowledge(t *testing.T) {
 	read("content/00-global/essays/article-2025-Historical-Note.zh.md", "title: 历史笔记", "source_year: \"2025\"", "2026-01-12T09:00:00Z", "这是一篇没有页头的历史文章。")
 	read("content/02-iac-devops/article-2026-02-03-Paired.en.md", "type: blog", "date: \"2026-02-03\"", "Original Author", "Notes on CI: a legacy colon", "IaC & DevOps", "translationKey: 02-iac-devops/2026-02-03-Paired", "/blogs/media/assets/images/cover.png", "/blogs/media/content/02-iac-devops/diagram.svg", "/blogs/02-iac-devops/2026-02-03-Paired.zh/#step")
 	read("content/02-iac-devops/article-2026-02-03-Paired.zh.md", "IaC 与 DevOps", "translationKey: 02-iac-devops/2026-02-03-Paired")
+	read("content/02-iac-devops/article-2026-02-04-Summary-Metadata.en.md", "description: Explicit summary metadata", "date: \"2026-02-04\"", "lastmod: \"2026-02-10\"")
+	summaryRaw, err := os.ReadFile(filepath.Join(out, "content/02-iac-devops/article-2026-02-04-Summary-Metadata.en.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(summaryRaw), "\nauthor:") {
+		t.Fatalf("blank author should not be written to frontmatter: %s", summaryRaw)
+	}
+	read("content/_index.zh.md", "seo_title: 工程博客与技术发布 | XWork Technologies")
+	read("content/_index.en.md", "seo_title: Engineering Blog & Releases | XWork Technologies")
 	for _, col := range columns {
 		for _, lang := range []string{"zh", "en"} {
 			read("content/"+col.key+"/_index."+lang+".md", col.title.forLang(lang))

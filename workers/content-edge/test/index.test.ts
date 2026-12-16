@@ -179,3 +179,84 @@ test("ordinary Pages directory redirects preserve the 200 on slashless links", a
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "<h1>Docs</h1>");
 });
+
+test("console.svc.plus serves non-competing noindex directives while xworktech.com stays indexable", async () => {
+  const sampleHTML =
+    '<!doctype html><html lang="zh-CN"><head><meta name=robots content="index, follow"><link rel=canonical href="https://xworktech.com/blogs/"></head><body>Blog</body></html>';
+  const app = createApp({
+    cache: null,
+    fetchFn: async () =>
+      new Response(sampleHTML, {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+  });
+
+  const brandRes = await app.request("https://content-service-edge.manbuzhe2008.workers.dev/blogs", {
+    headers: { "X-Forwarded-Host": "xworktech.com" },
+  });
+  assert.equal(brandRes.status, 200);
+  assert.equal(brandRes.headers.get("X-Robots-Tag"), null);
+  const brandHTML = await brandRes.text();
+  assert.match(brandHTML, /content="index, follow"/);
+  assert.match(brandHTML, /href="https:\/\/xworktech\.com\/blogs\/"/);
+
+  const consoleRes = await app.request("https://content-service-edge.manbuzhe2008.workers.dev/blogs", {
+    headers: { "X-Forwarded-Host": "console.svc.plus" },
+  });
+  assert.equal(consoleRes.status, 200);
+  assert.equal(consoleRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  const consoleHTML = await consoleRes.text();
+  assert.match(consoleHTML, /<meta name="robots" content="noindex, nofollow">/);
+  assert.doesNotMatch(consoleHTML, /content="index, follow"/);
+  assert.match(consoleHTML, /href="https:\/\/xworktech\.com\/blogs\/"/);
+
+  const consoleHeadRes = await app.request("https://console.svc.plus/blogs", {
+    method: "HEAD",
+  });
+  assert.equal(consoleHeadRes.status, 200);
+  assert.equal(consoleHeadRes.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.equal(await consoleHeadRes.text(), "");
+});
+
+test("edge cache isolates brand and noindex hosts on the same Pages path", async () => {
+  const store = new Map<string, Response>();
+  const mockCache = {
+    match: async (req: RequestInfo | URL) => {
+      const key = typeof req === "string" ? req : req instanceof URL ? req.toString() : req.url;
+      return store.get(key)?.clone();
+    },
+    put: async (req: RequestInfo | URL, res: Response) => {
+      const key = typeof req === "string" ? req : req instanceof URL ? req.toString() : req.url;
+      store.set(key, res);
+    },
+  } as unknown as Cache;
+
+  const sampleHTML =
+    '<!doctype html><html><head><meta name="robots" content="index, follow"><link rel="canonical" href="https://xworktech.com/blogs/"></head><body>Blog</body></html>';
+  let fetches = 0;
+  const app = createApp({
+    cache: mockCache,
+    fetchFn: async () => {
+      fetches += 1;
+      return new Response(sampleHTML, {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    },
+  });
+
+  const firstConsole = await app.request("https://console.svc.plus/blogs");
+  assert.equal(firstConsole.headers.get("X-Cache-Status"), "MISS");
+  assert.equal(firstConsole.headers.get("X-Robots-Tag"), "noindex, nofollow");
+
+  const brand = await app.request("https://xworktech.com/blogs");
+  assert.equal(brand.headers.get("X-Cache-Status"), "MISS");
+  assert.equal(brand.headers.get("X-Robots-Tag"), null);
+  assert.match(await brand.text(), /content="index, follow"/);
+
+  const cachedConsole = await app.request("https://console.svc.plus/blogs");
+  assert.equal(cachedConsole.headers.get("X-Cache-Status"), "HIT");
+  assert.equal(cachedConsole.headers.get("X-Robots-Tag"), "noindex, nofollow");
+  assert.equal(fetches, 2);
+});

@@ -13,10 +13,47 @@ export interface ContentEdgeDeps {
 const DEFAULT_PAGES_ORIGIN = "https://xworktech-content-pages.pages.dev";
 const PUBLIC_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=86400";
 const UPSTREAM_TIMEOUT_MS = 4000;
+const PUBLIC_SVC_PLUS_HOSTS = new Set(["svc.plus", "www.svc.plus", "xconnect.svc.plus"]);
+const ROBOTS_META_PATTERN = /<meta\b[^>]*\bname\s*=\s*(?:"robots"|'robots'|robots)\b[^>]*>/i;
 
 const STATIC_ASSET = /\.(?:css|m?js|json|xml|rss|txt|md|svg|avif|gif|png|jpe?g|webp|ico|woff2?|ttf|otf|map|wasm|pdf|mp[34]|webm|ogg)$/i;
 const FINGERPRINT = /\.[a-f0-9]{16,}\.[a-z0-9]+$/i;
 const FINGERPRINT_CACHE_CONTROL = "public, max-age=86400, s-maxage=86400";
+
+function normalizeHost(rawHost: string | null | undefined): string {
+  return (rawHost ?? "").split(",")[0].trim().split(":")[0].toLowerCase();
+}
+
+function resolveRequestHost(c: Context<{ Bindings: ContentEdgeEnv }>, reqUrl: URL): string {
+  return (
+    normalizeHost(c.req.header("x-forwarded-host")) ||
+    normalizeHost(c.req.header("host")) ||
+    normalizeHost(reqUrl.hostname)
+  );
+}
+
+function isNoindexHost(host: string): boolean {
+  if (!host) {
+    return false;
+  }
+  if (host === "console.svc.plus") {
+    return true;
+  }
+  if (host.endsWith(".svc.plus") && !PUBLIC_SVC_PLUS_HOSTS.has(host)) {
+    return true;
+  }
+  return false;
+}
+
+function applyNoindexHTML(html: string): string {
+  if (ROBOTS_META_PATTERN.test(html)) {
+    return html.replace(ROBOTS_META_PATTERN, '<meta name="robots" content="noindex, nofollow">');
+  }
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/(<head\b[^>]*>)/i, '$1<meta name="robots" content="noindex, nofollow">');
+  }
+  return `<meta name="robots" content="noindex, nofollow">${html}`;
+}
 
 function normalizeContentPath(pathname: string): string | null {
   try {
@@ -136,12 +173,17 @@ export function createApp(deps: ContentEdgeDeps = {}) {
     }
 
     const asset = STATIC_ASSET.test(cleanPath);
+    const requestHost = resolveRequestHost(c, reqUrl);
+    const noindex = !asset && isNoindexHost(requestHost);
     // Pages uses directory URLs for index.html. Retain the existing /docs and
     // /blogs 200 behavior while distinguishing Pages redirects for old slugs.
     const target = new URL(`${getPagesOrigin(c.env)}${cleanPath.replace(/\/$/, "")}`);
     const cache = deps.cache === undefined ? getDefaultEdgeCache() : deps.cache;
     const cacheUrl = new URL(target);
     cacheUrl.searchParams.set("edge-cache", "oink-v1");
+    if (!asset) {
+      cacheUrl.searchParams.set("edge-host", noindex ? "noindex" : "brand");
+    }
     const cacheKey = new Request(cacheUrl, { method: "GET" });
     const head = c.req.method === "HEAD";
 
@@ -198,15 +240,23 @@ export function createApp(deps: ContentEdgeDeps = {}) {
       "X-Content-Edge": "cf-worker-pages",
       "X-Cache-Status": "MISS",
       "X-Content-Type-Options": "nosniff",
-      Vary: "Accept-Encoding",
+      Vary: asset ? "Accept-Encoding" : "Accept-Encoding, X-Forwarded-Host",
     });
+    if (noindex && isHTML) {
+      headers.set("X-Robots-Tag", "noindex, nofollow");
+    }
     if (contentType.toLowerCase().startsWith("image/svg+xml")) {
       headers.set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
     }
+    let responseBody: BodyInit | null = null;
     if (head) {
       await upstream.body?.cancel();
+    } else if (noindex && isHTML) {
+      responseBody = applyNoindexHTML(await upstream.text());
+    } else {
+      responseBody = upstream.body;
     }
-    const response = new Response(head ? null : upstream.body, { status: 200, headers });
+    const response = new Response(responseBody, { status: 200, headers });
 
     if (cache && c.req.method === "GET") {
       const toCache = response.clone();

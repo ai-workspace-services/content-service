@@ -8,5 +8,5 @@ columns:
       - { label: RSS, url: index.xml }
   - title: XWorkTech
     links:
-      - { label: 产品文档, url: 'https://console.svc.plus/docs' }
+      - { label: 产品文档, url: '/docs' }
       - { label: 控制台, url: 'https://console.svc.plus/panel' }
