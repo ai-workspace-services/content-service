@@ -529,19 +529,25 @@ func buildBlogPost(contentRoot, absolutePath string) (BlogPost, error) {
 	relative, _ := filepath.Rel(contentRoot, absolutePath)
 	slug := strings.TrimSuffix(filepath.ToSlash(relative), filepath.Ext(relative))
 	category := resolveBlogCategory(strings.Split(slug, "/"))
-	date := pickString(meta, "date", stat.ModTime().UTC().Format(time.RFC3339), "")
+	date := pickFirstString(meta, stat.ModTime().UTC().Format(time.RFC3339), "date", "publishedAt", "datePublished")
+	updatedAt := pickFirstString(meta, "", "updatedAt", "dateModified", "lastmod")
 	author := pickString(meta, "author", "", "")
-	lang := "en"
-	if containsCJK(title + " " + body) {
-		lang = "zh"
+	resolvedExcerpt := pickFirstString(meta, excerpt, "description", "summary", "excerpt")
+	lang := pickString(meta, "lang", "", "")
+	if lang != "zh" && lang != "en" {
+		lang = "en"
+		if containsCJK(title + " " + body) {
+			lang = "zh"
+		}
 	}
 	return BlogPost{
 		Slug:       slug,
 		Title:      pickString(meta, "title", title, humanize(filepath.Base(slug))),
 		Author:     author,
 		Date:       date,
+		UpdatedAt:  updatedAt,
 		Tags:       stringSlice(meta["tags"]),
-		Excerpt:    pickString(meta, "excerpt", excerpt, ""),
+		Excerpt:    resolvedExcerpt,
 		HTML:       html,
 		TOC:        mapTOC(toc),
 		Category:   category,
@@ -549,6 +555,15 @@ func buildBlogPost(contentRoot, absolutePath string) (BlogPost, error) {
 		SourcePath: filepath.ToSlash(filepath.Join("content", relative)),
 		Plaintext:  render.ToPlaintext(body),
 	}, nil
+}
+
+func pickFirstString(meta map[string]any, fallback string, keys ...string) string {
+	for _, key := range keys {
+		if value := pickString(meta, key, "", ""); value != "" {
+			return value
+		}
+	}
+	return strings.TrimSpace(fallback)
 }
 
 func extractFrontmatterRaw(raw string) ([]byte, string) {
@@ -577,8 +592,18 @@ func parseFrontmatter(raw string) (map[string]any, string) {
 
 func pickString(meta map[string]any, key string, fallback string, defaultValue string) string {
 	if raw, ok := meta[key]; ok {
-		if value, ok := raw.(string); ok && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
+		switch typed := raw.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				return strings.TrimSpace(typed)
+			}
+		case time.Time:
+			if !typed.IsZero() {
+				if typed.Hour() == 0 && typed.Minute() == 0 && typed.Second() == 0 && typed.Nanosecond() == 0 {
+					return typed.Format("2006-01-02")
+				}
+				return typed.UTC().Format(time.RFC3339)
+			}
 		}
 	}
 	if strings.TrimSpace(fallback) != "" {

@@ -148,7 +148,7 @@ func syncKnowledge(repo, out string) (buildReport, error) {
 		}
 	}
 
-	dates, err := gitDates(repo)
+	publishedDates, modifiedDates, err := gitDates(repo)
 	if err != nil {
 		return report, err
 	}
@@ -164,10 +164,15 @@ func syncKnowledge(repo, out string) (buildReport, error) {
 	for _, file := range sortedKeys(articles) {
 		post := articles[file]
 		if _, exists := post.meta["date"]; !exists {
-			if date := dates[post.file]; date != "" {
+			if date := publishedDates[post.file]; date != "" {
 				post.meta["date"] = date
 			} else {
 				return report, fmt.Errorf("%s: no publication date in source or Git history", post.file)
+			}
+		}
+		if _, exists := post.meta["lastmod"]; !exists {
+			if mod := modifiedDates[post.file]; mod != "" {
+				post.meta["lastmod"] = mod
 			}
 		}
 		sourceURL := knowledgeURL + "/blob/" + report.Revision + escapedPath(post.file)
@@ -219,6 +224,23 @@ func syncKnowledge(repo, out string) (buildReport, error) {
 	return report, os.WriteFile(filepath.Join(out, "report.json"), append(data, '\n'), 0o644)
 }
 
+func normalizeFrontmatterDate(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case time.Time:
+		if typed.IsZero() {
+			return ""
+		}
+		if typed.Hour() == 0 && typed.Minute() == 0 && typed.Second() == 0 && typed.Nanosecond() == 0 {
+			return typed.Format(time.DateOnly)
+		}
+		return typed.UTC().Format(time.RFC3339)
+	default:
+		return ""
+	}
+}
+
 var filenameDate = regexp.MustCompile(`^(20[0-9]{2})(?:-([0-9]{2})-([0-9]{2}))?[-_.]`)
 var wordSpace = regexp.MustCompile(`[-_]+`)
 
@@ -246,10 +268,15 @@ func readArticle(file string, raw []byte) (*article, error) {
 	if title == "" {
 		title = wordSpace.ReplaceAllString(path.Base(stem), " ")
 	}
-	if authored, ok := source["description"].(string); ok && strings.TrimSpace(authored) != "" {
-		_, description = markdownMetadata([]byte(authored))
-		if description == "" {
-			description = authored
+	for _, key := range []string{"description", "summary", "excerpt"} {
+		if authored, ok := source[key].(string); ok && strings.TrimSpace(authored) != "" {
+			_, extracted := markdownMetadata([]byte(authored))
+			if extracted != "" {
+				description = extracted
+			} else {
+				description = strings.TrimSpace(authored)
+			}
+			break
 		}
 	}
 	if lang == "" {
@@ -262,13 +289,25 @@ func readArticle(file string, raw []byte) (*article, error) {
 	}
 
 	meta := map[string]any{"title": title, "description": description, "type": "blog", "tags": []string{}}
-	for _, key := range []string{"date", "tags", "author", "authors", "images", "image", "cover"} {
+	for _, key := range []string{"tags", "authors", "images", "image", "cover"} {
 		if value, ok := source[key]; ok && value != nil {
 			meta[key] = value
 		}
 	}
-	if date, ok := meta["date"].(string); ok && strings.TrimSpace(date) == "" {
-		delete(meta, "date")
+	if author, ok := source["author"].(string); ok && strings.TrimSpace(author) != "" {
+		meta["author"] = strings.TrimSpace(author)
+	}
+	for _, key := range []string{"date", "publishedAt", "datePublished"} {
+		if normalized := normalizeFrontmatterDate(source[key]); normalized != "" {
+			meta["date"] = normalized
+			break
+		}
+	}
+	for _, key := range []string{"lastmod", "dateModified", "updatedAt"} {
+		if normalized := normalizeFrontmatterDate(source[key]); normalized != "" {
+			meta["lastmod"] = normalized
+			break
+		}
 	}
 	if _, exists := meta["date"]; !exists {
 		if match := filenameDate.FindStringSubmatch(path.Base(stem)); match != nil && match[2] != "" {
@@ -405,12 +444,13 @@ func detectLanguage(body string) string {
 	return "zh"
 }
 
-func gitDates(repo string) (map[string]string, error) {
+func gitDates(repo string) (map[string]string, map[string]string, error) {
 	data, err := exec.Command("git", "-C", repo, "-c", "core.quotePath=false", "log", "--diff-filter=AM", "--no-renames", "--format=%x00%aI", "--name-only", "--", "content").Output()
 	if err != nil {
-		return nil, fmt.Errorf("read knowledge history: %w", err)
+		return nil, nil, fmt.Errorf("read knowledge history: %w", err)
 	}
-	dates := map[string]string{}
+	published := map[string]string{}
+	modified := map[string]string{}
 	for _, commit := range bytes.Split(data, []byte{0}) {
 		lines := strings.Split(strings.TrimSpace(string(commit)), "\n")
 		if len(lines) < 2 {
@@ -421,12 +461,16 @@ func gitDates(repo string) (map[string]string, error) {
 		}
 		for _, file := range lines[1:] {
 			if strings.HasPrefix(file, "content/") {
-				// git log visits older commits last. Prefer the earliest recorded date.
-				dates[file] = lines[0]
+				if _, seen := modified[file]; !seen {
+					// git log visits newest commits first. Record the latest commit date as modified.
+					modified[file] = lines[0]
+				}
+				// git log visits older commits last. Prefer the earliest recorded date as published.
+				published[file] = lines[0]
 			}
 		}
 	}
-	return dates, nil
+	return published, modified, nil
 }
 
 func blogPath(stem string) string {
@@ -441,6 +485,7 @@ func writeIndexes(out, lang string, columnLanguages map[string]map[string]int) e
 	home := map[string]any{
 		"type":              "blog",
 		"title":             (localized{"工程博客", "Engineering Blog"}).forLang(lang),
+		"seo_title":         (localized{"工程博客与技术发布 | XWork Technologies", "Engineering Blog & Releases | XWork Technologies"}).forLang(lang),
 		"description":       (localized{"来自 XWorkTech 的工程实践与技术观察，涵盖云基础设施、平台工程、安全和数据智能。", "Engineering practice and technical perspectives from XWorkTech on cloud infrastructure, platforms, security, and data."}).forLang(lang),
 		"toc_taxonomies":    false,
 		"page_width":        "full",

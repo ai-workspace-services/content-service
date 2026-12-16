@@ -1,20 +1,117 @@
-{{- if and (eq .Type "blog") (or .IsPage .IsHome) -}}
-  {{- $schema := dict "@context" "https://schema.org" "url" .Permalink "inLanguage" .Site.Language.Locale -}}
+{{- if and (eq .Type "blog") (or .IsPage .IsHome .IsSection) -}}
+  {{- $orgID := "https://xworktech.com#organization" -}}
+  {{- $websiteID := "https://xworktech.com#website" -}}
+  {{- $publisher := dict "@id" $orgID -}}
+  {{- $description := partial "page-description.html" . -}}
+  {{- $homeLabel := cond (eq .Site.Language.Lang "en") "Home" "首页" -}}
+  {{- $breadcrumbItems := slice (dict "@type" "ListItem" "position" 1 "name" $homeLabel "item" "https://xworktech.com/") -}}
+  {{- $primary := dict -}}
   {{- if .IsPage -}}
-    {{- $schema = merge $schema (dict
-      "@type" "BlogPosting"
-      "headline" .Title
-      "description" .Description
-      "mainEntityOfPage" .Permalink
-      "datePublished" (.Date.Format "2006-01-02")
-      "publisher" (dict "@type" "Organization" "name" .Site.Title)) -}}
+    {{- $author := dict "@type" "Organization" "@id" $orgID "name" "XWork Technologies LLC" -}}
+    {{- $authorName := "" -}}
     {{- with .Params.author -}}
       {{- if eq (printf "%T" .) "string" -}}
-        {{- $schema = merge $schema (dict "author" (dict "@type" "Person" "name" .)) -}}
+        {{- $authorName = strings.TrimSpace . -}}
       {{- end -}}
     {{- end -}}
+    {{- if $authorName -}}
+      {{- $author = dict "@type" "Person" "name" $authorName -}}
+    {{- else -}}
+      {{- with .Params.authors -}}
+        {{- if reflect.IsSlice . -}}
+          {{- $people := slice -}}
+          {{- range . -}}
+            {{- if eq (printf "%T" .) "string" -}}
+              {{- $trimmed := strings.TrimSpace . -}}
+              {{- if $trimmed -}}
+                {{- $people = $people | append (dict "@type" "Person" "name" $trimmed) -}}
+              {{- end -}}
+            {{- end -}}
+          {{- end -}}
+          {{- if eq (len $people) 1 -}}
+            {{- $author = index $people 0 -}}
+          {{- else if gt (len $people) 1 -}}
+            {{- $author = $people -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $primary = dict
+      "@type" "BlogPosting"
+      "@id" (printf "%s#article" .Permalink)
+      "headline" .Title
+      "description" $description
+      "url" .Permalink
+      "mainEntityOfPage" (dict "@type" "WebPage" "@id" .Permalink)
+      "inLanguage" .Site.Language.Locale
+      "author" $author
+      "publisher" $publisher -}}
+    {{- if not .Date.IsZero -}}
+      {{- $primary = merge $primary (dict "datePublished" (.Date.Format "2006-01-02T15:04:05Z07:00")) -}}
+    {{- end -}}
+    {{- if not .Lastmod.IsZero -}}
+      {{- $primary = merge $primary (dict "dateModified" (.Lastmod.Format "2006-01-02T15:04:05Z07:00")) -}}
+    {{- else if not .Date.IsZero -}}
+      {{- $primary = merge $primary (dict "dateModified" (.Date.Format "2006-01-02T15:04:05Z07:00")) -}}
+    {{- end -}}
+    {{- with .Params.tags -}}
+      {{- if reflect.IsSlice . -}}
+        {{- if gt (len .) 0 -}}
+          {{- $primary = merge $primary (dict "keywords" .) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- with .Params.categories -}}
+      {{- if reflect.IsSlice . -}}
+        {{- if gt (len .) 0 -}}
+          {{- $primary = merge $primary (dict "articleSection" (index . 0)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- with .Params.images -}}
+      {{- if reflect.IsSlice . -}}
+        {{- if gt (len .) 0 -}}
+          {{- $primary = merge $primary (dict "image" (index . 0 | absURL)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" 2 "name" .Site.Home.Title "item" .Site.Home.Permalink) -}}
+    {{- $pos := 3 -}}
+    {{- with .FirstSection -}}
+      {{- if ne .RelPermalink $.Site.Home.RelPermalink -}}
+        {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" $pos "name" .Title "item" .Permalink) -}}
+        {{- $pos = 4 -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" $pos "name" .Title "item" .Permalink) -}}
   {{- else -}}
-    {{- $schema = merge $schema (dict "@type" "Blog" "name" .Title "description" .Description) -}}
+    {{- $pageTitle := .Title -}}
+    {{- if .IsHome -}}
+      {{- with .Params.seo_title -}}
+        {{- $pageTitle = . -}}
+      {{- else if eq .Site.Language.Lang "en" -}}
+        {{- $pageTitle = "Engineering Blog & Releases | XWork Technologies" -}}
+      {{- else -}}
+        {{- $pageTitle = "工程博客与技术发布 | XWork Technologies" -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $primary = dict
+      "@type" "CollectionPage"
+      "@id" (printf "%s#webpage" .Permalink)
+      "url" .Permalink
+      "name" $pageTitle
+      "description" $description
+      "inLanguage" .Site.Language.Locale
+      "isPartOf" (dict "@id" $websiteID)
+      "publisher" $publisher -}}
+    {{- if .IsHome -}}
+      {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" 2 "name" .Title "item" .Permalink) -}}
+    {{- else -}}
+      {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" 2 "name" .Site.Home.Title "item" .Site.Home.Permalink) -}}
+      {{- $breadcrumbItems = $breadcrumbItems | append (dict "@type" "ListItem" "position" 3 "name" .Title "item" .Permalink) -}}
+    {{- end -}}
   {{- end -}}
-<script type="application/ld+json">{{ $schema | jsonify | safeJS }}</script>
+  {{- $breadcrumb := dict "@type" "BreadcrumbList" "itemListElement" $breadcrumbItems -}}
+  {{- $graph := dict "@context" "https://schema.org" "@graph" (slice $primary $breadcrumb) -}}
+<script type="application/ld+json">{{ $graph | jsonify | safeJS }}</script>
 {{- end -}}

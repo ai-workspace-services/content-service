@@ -4,16 +4,34 @@ import (
 	"bytes"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"docs.svc.plus/internal/content"
 )
 
+const (
+	brandCanonicalOrigin = "https://xworktech.com"
+	brandOrganizationID  = "https://xworktech.com#organization"
+	brandWebsiteID       = "https://xworktech.com#website"
+	brandLegalName       = "XWork Technologies LLC"
+)
+
+type blogSEOContext struct {
+	CanonicalOrigin string
+	Robots          string
+	Noindex         bool
+}
+
 type publicBlogsTemplateData struct {
+	Lang         string
+	Robots       string
 	Title        string
 	Description  string
 	CanonicalURL string
+	OGType       string
+	OGTitle      string
 	GeneratedAt  string
 	Eyebrow      string
 	Heading      string
@@ -27,13 +45,19 @@ type publicBlogsTemplateData struct {
 }
 
 var publicBlogsTemplate = template.Must(template.New("public-blogs").Parse(`<!doctype html>
-<html lang="en">
+<html lang="{{ .Lang }}">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ .Title }}</title>
+    <meta name="robots" content="{{ .Robots }}">
     <meta name="description" content="{{ .Description }}">
     <link rel="canonical" href="{{ .CanonicalURL }}">
+    <meta property="og:site_name" content="XWork Technologies">
+    <meta property="og:type" content="{{ .OGType }}">
+    <meta property="og:title" content="{{ .OGTitle }}">
+    <meta property="og:description" content="{{ .Description }}">
+    <meta property="og:url" content="{{ .CanonicalURL }}">
     {{ if .JSONLD }}<script type="application/ld+json">{{ .JSONLD }}</script>{{ end }}
     <style>
       :root {
@@ -314,73 +338,182 @@ var publicBlogsTemplate = template.Must(template.New("public-blogs").Parse(`<!do
   </body>
 </html>`))
 
+func resolveBlogSEOContext(baseURL string) blogSEOContext {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmed == "" {
+		return blogSEOContext{CanonicalOrigin: brandCanonicalOrigin, Robots: "index, follow"}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return blogSEOContext{CanonicalOrigin: brandCanonicalOrigin, Robots: "index, follow"}
+	}
+	host := strings.ToLower(parsed.Hostname())
+	noindex := host == "console.svc.plus" ||
+		(strings.HasSuffix(host, ".svc.plus") && host != "svc.plus" && host != "www.svc.plus" && host != "xconnect.svc.plus")
+	if host == "" || host == "xworktech.com" || host == "www.xworktech.com" || noindex {
+		robots := "index, follow"
+		if noindex {
+			robots = "noindex, nofollow"
+		}
+		return blogSEOContext{
+			CanonicalOrigin: brandCanonicalOrigin,
+			Robots:          robots,
+			Noindex:         noindex,
+		}
+	}
+	return blogSEOContext{
+		CanonicalOrigin: trimmed,
+		Robots:          "index, follow",
+	}
+}
+
 func RenderPublicBlogList(snapshot *content.Snapshot, baseURL, lang string) ([]byte, error) {
+	return renderPublicBlogListAtPath(snapshot, baseURL, lang, "/blogs")
+}
+
+func renderPublicBlogListAtPath(snapshot *content.Snapshot, baseURL, lang, routePath string) ([]byte, error) {
 	posts := filterPublicBlogPosts(snapshot, lang)
 	var categories []content.BlogCategory
 	if snapshot != nil {
 		categories = snapshot.BlogCategories
 	}
-	canonical := strings.TrimRight(baseURL, "/") + "/blogs"
-	description := "Engineering notes, release announcements, and AI workspace guides from XWorkTech."
+	seo := resolveBlogSEOContext(baseURL)
+	htmlLang := "zh"
+	inLanguage := "zh-CN"
+	title := "工程博客与技术发布 | XWork Technologies"
+	heading := "工程博客与技术发布"
+	description := "来自 XWork Technologies 的工程实践、技术发布与架构观察，涵盖云基础设施、平台工程、安全与数据智能。"
+	homeLabel := "首页"
+	blogLabel := "工程博客"
+	if lang == "en" {
+		htmlLang = "en"
+		inLanguage = "en-US"
+		title = "Engineering Blog & Releases | XWork Technologies"
+		heading = "Engineering Blog & Releases"
+		description = "Engineering notes, release announcements, and AI workspace guides from XWork Technologies."
+		homeLabel = "Home"
+		blogLabel = "Engineering Blog"
+	}
+	canonical := seo.CanonicalOrigin + routePath
+	homeURL := seo.CanonicalOrigin + "/"
 	return executePublicBlogsTemplate(publicBlogsTemplateData{
-		Title:        "Blog | XWorkTech",
+		Lang:         htmlLang,
+		Robots:       seo.Robots,
+		Title:        title,
 		Description:  description,
 		CanonicalURL: canonical,
+		OGType:       "website",
+		OGTitle:      title,
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
-		Eyebrow:      "XWorkTech Blog",
-		Heading:      "Engineering Blog & Insights",
+		Eyebrow:      "XWork Technologies Blog",
+		Heading:      heading,
 		Subheading:   description,
 		IsPost:       false,
 		Posts:        posts,
 		Categories:   categories,
 		JSONLD: marshalJSONLD(map[string]any{
-			"@context":    "https://schema.org",
-			"@type":       "Blog",
-			"name":        "XWorkTech Blog",
-			"description": description,
-			"url":         canonical,
-			"publisher": map[string]any{
-				"@type": "Organization",
-				"name":  "XWorkTech",
+			"@context": "https://schema.org",
+			"@graph": []map[string]any{
+				{
+					"@type":       "CollectionPage",
+					"@id":         canonical + "#webpage",
+					"url":         canonical,
+					"name":        title,
+					"description": description,
+					"inLanguage":  inLanguage,
+					"isPartOf":    map[string]any{"@id": brandWebsiteID},
+					"publisher":   map[string]any{"@id": brandOrganizationID},
+				},
+				{
+					"@type": "BreadcrumbList",
+					"itemListElement": []map[string]any{
+						{"@type": "ListItem", "position": 1, "name": homeLabel, "item": homeURL},
+						{"@type": "ListItem", "position": 2, "name": blogLabel, "item": canonical},
+					},
+				},
 			},
 		}),
 	})
 }
 
 func RenderPublicBlogPost(snapshot *content.Snapshot, post content.BlogPost, baseURL string) ([]byte, error) {
-	canonical := strings.TrimRight(baseURL, "/") + "/blogs/" + post.Slug
-	ld := map[string]any{
-		"@context":    "https://schema.org",
-		"@type":       "BlogPosting",
-		"headline":    post.Title,
-		"description": post.Excerpt,
-		"url":         canonical,
-		"publisher": map[string]any{
-			"@type": "Organization",
-			"name":  "XWorkTech",
-		},
+	seo := resolveBlogSEOContext(baseURL)
+	canonical := seo.CanonicalOrigin + "/blogs/" + post.Slug
+	homeURL := seo.CanonicalOrigin + "/"
+	blogsURL := seo.CanonicalOrigin + "/blogs"
+	htmlLang := "zh"
+	inLanguage := "zh-CN"
+	homeLabel := "首页"
+	blogLabel := "工程博客"
+	if post.Language == "en" {
+		htmlLang = "en"
+		inLanguage = "en-US"
+		homeLabel = "Home"
+		blogLabel = "Engineering Blog"
 	}
-	if post.Date != "" {
-		ld["datePublished"] = post.Date
+	author := map[string]any{
+		"@type": "Organization",
+		"@id":   brandOrganizationID,
+		"name":  brandLegalName,
 	}
-	if post.Author != "" {
-		ld["author"] = map[string]any{
+	if name := strings.TrimSpace(post.Author); name != "" {
+		author = map[string]any{
 			"@type": "Person",
-			"name":  post.Author,
+			"name":  name,
 		}
 	}
+	posting := map[string]any{
+		"@type":            "BlogPosting",
+		"@id":              canonical + "#article",
+		"headline":         post.Title,
+		"description":      post.Excerpt,
+		"url":              canonical,
+		"mainEntityOfPage": map[string]any{"@type": "WebPage", "@id": canonical},
+		"inLanguage":       inLanguage,
+		"author":           author,
+		"publisher":        map[string]any{"@id": brandOrganizationID},
+	}
+	if post.Date != "" {
+		posting["datePublished"] = post.Date
+	}
+	if post.UpdatedAt != "" {
+		posting["dateModified"] = post.UpdatedAt
+	} else if post.Date != "" {
+		posting["dateModified"] = post.Date
+	}
+	if len(post.Tags) > 0 {
+		posting["keywords"] = post.Tags
+	}
+	if post.Category != nil && post.Category.Label != "" {
+		posting["articleSection"] = post.Category.Label
+	}
+	breadcrumb := map[string]any{
+		"@type": "BreadcrumbList",
+		"itemListElement": []map[string]any{
+			{"@type": "ListItem", "position": 1, "name": homeLabel, "item": homeURL},
+			{"@type": "ListItem", "position": 2, "name": blogLabel, "item": blogsURL},
+			{"@type": "ListItem", "position": 3, "name": post.Title, "item": canonical},
+		},
+	}
 	return executePublicBlogsTemplate(publicBlogsTemplateData{
-		Title:        post.Title + " | XWorkTech Blog",
+		Lang:         htmlLang,
+		Robots:       seo.Robots,
+		Title:        post.Title + " | XWork Technologies",
 		Description:  post.Excerpt,
 		CanonicalURL: canonical,
+		OGType:       "article",
+		OGTitle:      post.Title,
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
-		Eyebrow:      "XWorkTech Blog",
+		Eyebrow:      "XWork Technologies Blog",
 		Heading:      post.Title,
 		Subheading:   post.Excerpt,
 		IsPost:       true,
 		Post:         post,
 		ArticleHTML:  template.HTML(post.HTML),
-		JSONLD:       marshalJSONLD(ld),
+		JSONLD: marshalJSONLD(map[string]any{
+			"@context": "https://schema.org",
+			"@graph":   []map[string]any{posting, breadcrumb},
+		}),
 	})
 }
 
@@ -426,11 +559,16 @@ func (a *App) handlePublicBlogRedirect(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handlePublicBlogs(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.Trim(strings.TrimPrefix(r.URL.Path, "/blogs"), "/")
+	baseURL := requestBaseURL(r)
+	seo := resolveBlogSEOContext(baseURL)
 	if trimmed == "" {
-		body, err := RenderPublicBlogList(a.GetSnapshot(), requestBaseURL(r), resolveLang(r))
+		body, err := renderPublicBlogListAtPath(a.GetSnapshot(), baseURL, resolveLang(r), "/blogs")
 		if err != nil {
 			http.Error(w, "failed to render blog index", http.StatusInternalServerError)
 			return
+		}
+		if seo.Noindex {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		}
 		writePublicHTML(w, http.StatusOK, body)
 		return
@@ -438,14 +576,29 @@ func (a *App) handlePublicBlogs(w http.ResponseWriter, r *http.Request) {
 
 	snapshot := a.GetSnapshot()
 	post, ok := resolvePublicBlogPost(snapshot, trimmed)
+	if !ok && trimmed == "en" {
+		body, err := renderPublicBlogListAtPath(snapshot, baseURL, "en", "/blogs/en")
+		if err != nil {
+			http.Error(w, "failed to render blog index", http.StatusInternalServerError)
+			return
+		}
+		if seo.Noindex {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
+		writePublicHTML(w, http.StatusOK, body)
+		return
+	}
 	if !ok {
 		writePublicBlogNotFound(w)
 		return
 	}
-	body, err := RenderPublicBlogPost(snapshot, post, requestBaseURL(r))
+	body, err := RenderPublicBlogPost(snapshot, post, baseURL)
 	if err != nil {
 		http.Error(w, "failed to render blog article", http.StatusInternalServerError)
 		return
+	}
+	if seo.Noindex {
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	}
 	writePublicHTML(w, http.StatusOK, body)
 }

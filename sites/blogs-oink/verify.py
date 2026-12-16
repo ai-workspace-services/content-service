@@ -8,7 +8,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
-CANONICAL_HOST = "console.svc.plus"
+CANONICAL_HOST = "xworktech.com"
+ORGANIZATION_ID = "https://xworktech.com#organization"
 COLUMNS = (
     "00-global", "01-id-security", "02-iac-devops", "03-observability",
     "04-infra-platform", "05-data-ai", "06-workshops",
@@ -24,10 +25,32 @@ class Page(HTMLParser):
         self.translations = set()
         self.template = None
         self.template_options = set()
+        self.title = ""
+        self.description = None
+        self.og = {}
+        self.jsonld = []
+        self._in_title = False
+        self._in_jsonld = False
+        self._title_parts = []
+        self._jsonld_parts = []
         self.feed(source)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "title":
+            self._in_title = True
+            self._title_parts = []
+        if tag == "script" and (attrs.get("type") or "").lower() == "application/ld+json":
+            self._in_jsonld = True
+            self._jsonld_parts = []
+        if tag == "meta":
+            name = (attrs.get("name") or "").lower()
+            prop = (attrs.get("property") or "").lower()
+            content = attrs.get("content")
+            if name == "description" and content is not None:
+                self.description = content
+            if prop.startswith("og:") and content is not None:
+                self.og[prop] = content
         if attrs.get("data-blog-template"):
             self.template = attrs["data-blog-template"]
         if tag == "template" and attrs.get("data-blog-layout-option"):
@@ -50,6 +73,32 @@ class Page(HTMLParser):
             if value and name in {"data-offline-search-index-json-src", "data-offline-search-body-json-src"}:
                 self.assets.append(value)
 
+    def handle_data(self, data):
+        if self._in_title:
+            self._title_parts.append(data)
+        if self._in_jsonld:
+            self._jsonld_parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self.title = "".join(self._title_parts).strip()
+            self._in_title = False
+        if tag == "script" and self._in_jsonld:
+            raw = "".join(self._jsonld_parts).strip()
+            if raw:
+                self.jsonld.append(json.loads(raw))
+            self._in_jsonld = False
+
+
+def graph_nodes(jsonld_blocks):
+    nodes = []
+    for block in jsonld_blocks:
+        if isinstance(block, dict) and isinstance(block.get("@graph"), list):
+            nodes.extend(item for item in block["@graph"] if isinstance(item, dict))
+        elif isinstance(block, dict):
+            nodes.append(block)
+    return nodes
+
 
 def verify(root, report, template):
     def path_for(route):
@@ -71,6 +120,26 @@ def verify(root, report, template):
             raise SystemExit(f"{prefix or 'zh'} rendered {home.template}, expected {template}")
         if home.template_options != {"journal", "topics", "reading"} - {template}:
             raise SystemExit(f"{prefix or 'zh'} is missing alternative blog templates")
+        expected_title = (
+            "Engineering Blog & Releases | XWork Technologies"
+            if prefix == "en/"
+            else "工程博客与技术发布 | XWork Technologies"
+        )
+        if home.title != expected_title:
+            raise SystemExit(f"{prefix or 'zh'} rendered title {home.title!r}, expected {expected_title!r}")
+        if not home.description:
+            raise SystemExit(f"{prefix or 'zh'} homepage is missing meta description")
+        expected_canonical = f"https://{CANONICAL_HOST}/blogs/{prefix}"
+        if home.canonical != expected_canonical:
+            raise SystemExit(f"{prefix or 'zh'} homepage canonical {home.canonical!r}, expected {expected_canonical!r}")
+        if home.og.get("og:type") != "website" or home.og.get("og:url") != expected_canonical or not home.og.get("og:title") or not home.og.get("og:description"):
+            raise SystemExit(f"{prefix or 'zh'} homepage OpenGraph tags incomplete: {home.og}")
+        nodes = graph_nodes(home.jsonld)
+        node_types = {node.get("@type"): node for node in nodes}
+        if "CollectionPage" not in node_types or "BreadcrumbList" not in node_types:
+            raise SystemExit(f"{prefix or 'zh'} homepage JSON-LD missing CollectionPage or BreadcrumbList: {home.jsonld}")
+        if node_types["CollectionPage"].get("publisher") != {"@id": ORGANIZATION_ID}:
+            raise SystemExit(f"{prefix or 'zh'} homepage CollectionPage publisher mismatch: {node_types['CollectionPage']}")
 
     for asset in ("css/*.css", "js/*.js", "offline-search-index.*.json", "webfonts/*.woff2"):
         if not list(blogs.glob(asset)):
@@ -85,6 +154,27 @@ def verify(root, report, template):
         page = Page(file.read_text())
         if not page.canonical or unquote(page.canonical) != unquote(f"https://{CANONICAL_HOST}{route}"):
             raise SystemExit(f"Unexpected canonical for {route}: {page.canonical}")
+        if not page.title.endswith("| XWork Technologies"):
+            raise SystemExit(f"Unexpected title for {route}: {page.title!r}")
+        if not page.description:
+            raise SystemExit(f"Missing meta description for {route}")
+        nodes = graph_nodes(page.jsonld)
+        node_types = {node.get("@type"): node for node in nodes}
+        if "BlogPosting" not in node_types or "BreadcrumbList" not in node_types:
+            raise SystemExit(f"Article JSON-LD missing BlogPosting or BreadcrumbList for {route}: {page.jsonld}")
+        posting = node_types["BlogPosting"]
+        if posting.get("publisher") != {"@id": ORGANIZATION_ID}:
+            raise SystemExit(f"Article publisher mismatch for {route}: {posting.get('publisher')}")
+        author = posting.get("author")
+        if isinstance(author, list):
+            if not author or any(item.get("@type") != "Person" or not item.get("name") for item in author):
+                raise SystemExit(f"Invalid author list for {route}: {author}")
+        elif not isinstance(author, dict) or (
+            author.get("@type") == "Person" and not author.get("name")
+        ) or (
+            author.get("@type") == "Organization" and author.get("name") != "XWork Technologies LLC"
+        ) or author.get("@type") not in {"Person", "Organization"}:
+            raise SystemExit(f"Invalid author schema for {route}: {author}")
         if any(item != page.canonical for item in page.translations):
             translations += 1
     if translations != report["pairs"] * 2:
